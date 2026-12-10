@@ -1,0 +1,118 @@
+from collections.abc import Sequence
+from database.connection import get_shared_connection
+
+EMBEDDING_DIM = 1536  # must match the embedding model (text-embedding-3-small)
+PENDING_HASH = ""  # content_hash of a document whose sync has not finished
+
+
+def get_pgvector_version() -> str | None:
+    row = get_shared_connection().execute(
+        "SELECT extversion FROM pg_extension WHERE extname = 'vector'"
+    ).fetchone()
+    return row[0] if row else None
+
+
+def init_schema() -> None:
+    conn = get_shared_connection()
+    with conn.transaction():
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS documents
+            (
+                id
+                BIGSERIAL
+                PRIMARY
+                KEY,
+                filename
+                TEXT
+                NOT
+                NULL
+                UNIQUE,
+                content_hash
+                TEXT
+                NOT
+                NULL,
+                synced_at
+                TIMESTAMPTZ
+                NOT
+                NULL
+                DEFAULT
+                now
+            (
+            )
+                )
+            """
+        )
+        conn.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS chunks (
+                id          BIGSERIAL PRIMARY KEY,
+                document_id BIGINT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                chunk_index INT NOT NULL,
+                content     TEXT NOT NULL,
+                embedding   vector({EMBEDDING_DIM}) NOT NULL,
+                UNIQUE (document_id, chunk_index)
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS chunks_embedding_idx
+                ON chunks USING hnsw (embedding vector_cosine_ops)
+            """
+        )
+
+
+def list_documents() -> dict[str, str]:
+    rows = get_shared_connection().execute(
+        "SELECT filename, content_hash FROM documents"
+    ).fetchall()
+    return dict(rows)
+
+
+def begin_document(filename: str) -> int:
+    conn = get_shared_connection()
+    with conn.transaction():
+        document_id = conn.execute(
+            """
+            INSERT INTO documents (filename, content_hash)
+            VALUES (%s, %s) ON CONFLICT (filename)
+            DO
+            UPDATE SET content_hash = EXCLUDED.content_hash, synced_at = now()
+                RETURNING id
+            """,
+            (filename, PENDING_HASH),
+        ).fetchone()[0]
+        conn.execute("DELETE FROM chunks WHERE document_id = %s", (document_id,))
+    return document_id
+
+
+def add_chunks(
+        document_id: int,
+        start_index: int,
+        chunks: Sequence[str],
+        embeddings: Sequence[Sequence[float]],
+) -> None:
+    conn = get_shared_connection()
+    with conn.transaction(), conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO chunks (document_id, chunk_index, content, embedding) "
+            "VALUES (%s, %s, %s, %s)",
+            [
+                (document_id, start_index + i, text, emb)
+                for i, (text, emb) in enumerate(zip(chunks, embeddings))
+            ],
+        )
+
+
+def finish_document(document_id: int, content_hash: str) -> None:
+    get_shared_connection().execute(
+        "UPDATE documents SET content_hash = %s, synced_at = now() WHERE id = %s",
+        (content_hash, document_id),
+    )
+
+
+def delete_document(filename: str) -> None:
+    get_shared_connection().execute(
+        "DELETE FROM documents WHERE filename = %s", (filename,)
+    )

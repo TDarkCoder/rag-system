@@ -25,6 +25,10 @@ services:
     restart: unless-stopped
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+    volumes:
+      - ./main.py:/app/main.py:ro
+      - ./docs:/app/docs:ro
     depends_on:
       db:
         condition: service_healthy
