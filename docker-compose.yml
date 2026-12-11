@@ -28,6 +28,10 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY}
     volumes:
       - ./main.py:/app/main.py:ro
+      - ./document_files.py:/app/document_files.py:ro
+      - ./embeddings.py:/app/embeddings.py:ro
+      - ./database:/app/database:ro
+      - ./services:/app/services:ro
       - ./docs:/app/docs:ro
     depends_on:
       db:

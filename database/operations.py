@@ -1,11 +1,13 @@
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 
 from pgvector import Vector
 
-from database.connection import get_shared_connection
+from database.connection import get_shared_connection, register_connection
 
 EMBEDDING_DIM = 1536  # must match the embedding model (text-embedding-3-small)
 MAX_COSINE_DISTANCE = 0.7
+DOCUMENT_SYNC_LOCK = (1918986033, 1)  # application advisory lock namespace and key
 PENDING_HASH = ""  # content_hash of a document whose sync has not finished
 
 
@@ -21,30 +23,12 @@ def init_schema() -> None:
     with conn.transaction():
         conn.execute(
             """
-            CREATE TABLE IF NOT EXISTS documents
-            (
-                id
-                BIGSERIAL
-                PRIMARY
-                KEY,
-                filename
-                TEXT
-                NOT
-                NULL
-                UNIQUE,
-                content_hash
-                TEXT
-                NOT
-                NULL,
-                synced_at
-                TIMESTAMPTZ
-                NOT
-                NULL
-                DEFAULT
-                now
-            (
+            CREATE TABLE IF NOT EXISTS documents (
+                id           BIGSERIAL PRIMARY KEY,
+                filename     TEXT NOT NULL UNIQUE,
+                content_hash TEXT NOT NULL,
+                synced_at    TIMESTAMPTZ NOT NULL DEFAULT now()
             )
-                )
             """
         )
         conn.execute(
@@ -143,15 +127,16 @@ def add_chunks(
         chunks: Sequence[str],
         embeddings: Sequence[Sequence[float]],
 ) -> None:
+    rows = [
+        (document_id, start_index + index, text, embedding)
+        for index, (text, embedding) in enumerate(zip(chunks, embeddings, strict=True))
+    ]
     conn = get_shared_connection()
     with conn.transaction(), conn.cursor() as cur:
         cur.executemany(
             "INSERT INTO chunks (document_id, chunk_index, content, embedding) "
             "VALUES (%s, %s, %s, %s)",
-            [
-                (document_id, start_index + i, text, emb)
-                for i, (text, emb) in enumerate(zip(chunks, embeddings))
-            ],
+            rows,
         )
 
 
@@ -166,3 +151,11 @@ def delete_document(filename: str) -> None:
     get_shared_connection().execute(
         "DELETE FROM documents WHERE filename = %s", (filename,)
     )
+
+
+@contextmanager
+def lock_document_sync() -> Iterator[None]:
+    # Hold the lock on a separate session so indexing can commit each batch.
+    with register_connection(autocommit=True) as conn:
+        conn.execute("SELECT pg_advisory_lock(%s, %s)", DOCUMENT_SYNC_LOCK)
+        yield
