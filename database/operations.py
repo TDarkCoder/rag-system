@@ -1,7 +1,11 @@
 from collections.abc import Sequence
+
+from pgvector import Vector
+
 from database.connection import get_shared_connection
 
 EMBEDDING_DIM = 1536  # must match the embedding model (text-embedding-3-small)
+MAX_COSINE_DISTANCE = 0.7
 PENDING_HASH = ""  # content_hash of a document whose sync has not finished
 
 
@@ -68,6 +72,52 @@ def list_documents() -> dict[str, str]:
         "SELECT filename, content_hash FROM documents"
     ).fetchall()
     return dict(rows)
+
+
+def search_chunks(embedding: Sequence[float]) -> list[tuple[str, int, str]]:
+    return get_shared_connection().execute(
+        """
+        SELECT documents.filename, chunks.chunk_index, chunks.content
+        FROM chunks
+        JOIN documents ON documents.id = chunks.document_id
+        WHERE documents.content_hash <> %s
+          AND (chunks.embedding <=> %s) <= %s
+        ORDER BY chunks.embedding <=> %s, documents.filename, chunks.chunk_index
+        LIMIT 12
+        """,
+        (PENDING_HASH, Vector(embedding), MAX_COSINE_DISTANCE, Vector(embedding)),
+    ).fetchall()
+
+
+def find_phrase(phrase: str, document: str | None) -> list[tuple[str, int, str]]:
+    return get_shared_connection().execute(
+        """
+        SELECT documents.filename, chunks.chunk_index, chunks.content
+        FROM chunks
+        JOIN documents ON documents.id = chunks.document_id
+        WHERE documents.content_hash <> %s
+          AND (%s::text IS NULL OR documents.filename = %s)
+          AND strpos(lower(regexp_replace(chunks.content, '[[:space:]]+', ' ', 'g')),
+                     lower(%s)) > 0
+        ORDER BY documents.filename, chunks.chunk_index
+        LIMIT 12
+        """,
+        (PENDING_HASH, document, document, " ".join(phrase.split())),
+    ).fetchall()
+
+
+def read_context(document: str, end_index: int) -> list[tuple[str, int, str]]:
+    return get_shared_connection().execute(
+        """
+        SELECT documents.filename, chunks.chunk_index, chunks.content
+        FROM chunks
+        JOIN documents ON documents.id = chunks.document_id
+        WHERE documents.content_hash <> %s AND documents.filename = %s
+          AND chunks.chunk_index BETWEEN %s AND %s
+        ORDER BY chunks.chunk_index
+        """,
+        (PENDING_HASH, document, max(0, end_index - 11), end_index),
+    ).fetchall()
 
 
 def begin_document(filename: str) -> int:

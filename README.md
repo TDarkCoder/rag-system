@@ -74,7 +74,7 @@ Set `OPENAI_API_KEY` in `.env` before starting the app. Put `.txt` and `.md` fil
 docker compose exec app python main.py
 ```
 
-At the `Which command you want to run (sync, ask):` prompt, enter `sync`. Run it again whenever you want to apply changes from `docs/` to the database.
+At the `Which command you want to run (sync, search):` prompt, enter `sync`. Run it again whenever you want to apply changes from `docs/` to the database.
 
 Sync scans `docs/` recursively, skips `README.md` and files whose names start with `.`, and identifies documents by their paths relative to `docs/`.
 
@@ -86,6 +86,10 @@ Sync scans `docs/` recursively, skips `README.md` and files whose names start wi
 Sync creates the `documents` and `chunks` tables if needed. It streams each file and commits up to 100 chunks per batch. If a sync is interrupted, the file's `content_hash` stays empty and the next run processes it again.
 
 The default embedding model is OpenAI's `text-embedding-3-small`, and `chunks.embedding` stores 1,536-dimensional vectors. If you change the model, regenerate the stored embeddings. If the new model uses a different vector size, also update `EMBEDDING_DIM` in `database/operations.py` and migrate the column to the new size.
+
+### Ask questions about indexed documents
+
+Run `docker compose exec app python main.py`, choose `search`, and enter a question in your own words. The app uses OpenAI tool calls to retrieve evidence from PostgreSQL and prints an answer with a verbatim excerpt and source filename. When the indexed passages do not support an answer, it prints `Information was not found.`
 
 ## Stop
 

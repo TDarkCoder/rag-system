@@ -60,10 +60,10 @@ def iter_chunks(blocks: Iterable[str], size: int = 1000, overlap: int = 200) -> 
 
 
 @cache
-def _client() -> OpenAI:
+def get_openai_client() -> OpenAI:
     return OpenAI()
 
 
 def embed_texts(texts: list[str]) -> list[list[float]]:
-    response = _client().embeddings.create(model=EMBEDDING_MODEL, input=texts)
+    response = get_openai_client().embeddings.create(model=EMBEDDING_MODEL, input=texts)
     return [item.embedding for item in response.data]
